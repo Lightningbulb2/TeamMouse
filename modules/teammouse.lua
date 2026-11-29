@@ -1870,7 +1870,7 @@ end
 ---@param y number
 ---@return Bitmap | nil
 local function CellAt(overlay, x, y)
-    local size = Config.Selection.DragCellSize
+    local size = overlay.cellSize
     local col = math.floor((x - overlay.left) / size)
     local row = math.floor((y - overlay.top) / size)
     local cells = overlay.grid[row]
@@ -1985,6 +1985,17 @@ end
 --- this mod, so the cells are offset by the view's own origin. That is nothing
 --- when the view starts at 0,0 and the whole grid for the right-hand view of a
 --- splitscreen otherwise.
+---
+--- Sizes are screen pixels too, so they are set on Width/Height directly, not
+--- through LayoutHelpers.SetDimensions: that multiplies by the interface scale
+--- (ui_scale), which is right for interface art but not for numbers that are
+--- already screen pixels. With the cells scaled but placed every unscaled
+--- DragCellSize, at a scale above 1 each cell overlapped its neighbours, so
+--- the one hole under a click was still covered: the release landed on a
+--- cell instead of the map, and clicking a unit or a building did nothing
+--- except where no neighbour reached. Only the cell size is in interface
+--- pixels, scaled once, here, so the grid keeps its shape and cell count at
+--- any interface scale.
 ---@param view WorldView
 local function CreateDragOverlayForView(view)
     local frame = GetFrame(0)
@@ -1995,6 +2006,7 @@ local function CreateDragOverlayForView(view)
     local viewLeft, viewTop = view.Left(), view.Top()
     local viewW = view.Right() - viewLeft
     local viewH = view.Bottom() - viewTop
+    local size = LayoutHelpers.ScaleNumber(Config.Selection.DragCellSize)
 
     local overlay = {
         view = view,
@@ -2008,6 +2020,8 @@ local function CreateDragOverlayForView(view)
         shown = false,
         left = viewLeft,
         top = viewTop,
+        -- Screen pixels; what CellAt divides by, so the two always agree.
+        cellSize = size,
         key = OverlayGeometryKey(view),
         pendingKey = false,
         debug = Config.Selection.DebugGrid and true or false,
@@ -2017,12 +2031,12 @@ local function CreateDragOverlayForView(view)
     local group = Group(frame, 'TeamMouseDragOverlay')
     group.Left:SetValue(viewLeft)
     group.Top:SetValue(viewTop)
-    LayoutHelpers.SetDimensions(group, viewW, viewH)
+    group.Width:SetValue(viewW)
+    group.Height:SetValue(viewH)
     group.Depth:Set(Config.Selection.DragOverlayDepth)
     group:DisableHitTest(true)
     overlay.group = group
 
-    local size = Config.Selection.DragCellSize
     local cols = math.ceil(viewW / size)
     local rows = math.ceil(viewH / size)
     local grid = overlay.grid
@@ -2036,7 +2050,8 @@ local function CreateDragOverlayForView(view)
         grid[row] = {}
         for col = 0, cols - 1 do
             local cell = Bitmap(group)
-            LayoutHelpers.SetDimensions(cell, size, size)
+            cell.Width:SetValue(size)
+            cell.Height:SetValue(size)
             cell.Left:SetValue(viewLeft + col * size)
             cell.Top:SetValue(viewTop + row * size)
             cell.dragCX = viewLeft + col * size + size * 0.5

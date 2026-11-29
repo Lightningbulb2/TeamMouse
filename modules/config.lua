@@ -302,9 +302,11 @@ Selection = {
     --- crossing between two hit-testable controls keeps firing regardless.
     DragTracking = true,
 
-    --- Cell size in pixels. MouseEnter does not reliably carry a precise
-    --- MouseX/MouseY of its own, so this cell size also doubles as the
-    --- tracking resolution when it falls back to a cell's centre.
+    --- Cell size in interface pixels: scaled by the interface scale (ui_scale)
+    --- like the rest of the UI, so 45 is 67 screen pixels at 150%. MouseEnter
+    --- does not reliably carry a precise MouseX/MouseY of its own, so this cell
+    --- size also doubles as the tracking resolution when it falls back to a
+    --- cell's centre.
     DragCellSize = 45,
 
     --- Depth the overlay draws at. Below whatever real UI sits on top of it,

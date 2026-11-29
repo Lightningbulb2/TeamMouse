@@ -613,11 +613,12 @@ end
 local function SetUpTab(root, arrow, edge, height)
     if edge == 't' then
         arrow.Left:Set(function() return root.Left() + (root.Width() - arrow.Width()) / 2 end)
-        arrow.Top:Set(function() return root.Top() - 3 end)
+        arrow.Top:Set(function() return root.Top() - LayoutHelpers.ScaleNumber(3) end)
     else
         LayoutHelpers.AtLeftTopIn(arrow, root, -3, (height - 24) / 2)
         if edge == 'r' then
-            arrow.Left:Set(function() return root.Left() + root.Width() - arrow.Width() + 3 end)
+            -- (The same overhang as the left edge, AtLeftTopIn above: scaled.)
+            arrow.Left:Set(function() return root.Left() + root.Width() - arrow.Width() + LayoutHelpers.ScaleNumber(3) end)
         end
     end
     arrow.Depth:Set(function() return root.Depth() + 10 end)
@@ -887,7 +888,7 @@ Build = function()
     LayoutHelpers.SetDimensions(body, WIDTH, height)
     body:DisableHitTest()
     if edge == 't' and arrow then
-        body.Top:Set(function() return root.Top() + arrow.Height() - 6 end)
+        body.Top:Set(function() return root.Top() + arrow.Height() - LayoutHelpers.ScaleNumber(6) end)
     end
 
     local back = Bitmap(body)

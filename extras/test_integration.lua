@@ -2991,6 +2991,206 @@ do
 end
 
 --------------------------------------------------------------------------------
+Section('drag overlay with the interface scaled up')
+--------------------------------------------------------------------------------
+-- Regression test for: with the interface scaled above 100% (ui_scale, as on
+-- high-resolution screens) clicking a unit or a building mostly did nothing.
+-- The cells were sized through LayoutHelpers.SetDimensions, which scales, but
+-- placed every unscaled 45 pixels, so each overlapped its neighbours and
+-- still covered the hole opened under a press: the release landed on a cell,
+-- not on the map. The mock has no hit-testing, so this checks the geometry:
+-- while a press is held, no hit-testable cell lies under the pointer, and the
+-- cells tile the view without overlapping.
+
+--- Hit-testable cells of a grid whose rectangle holds (x, y).
+local function LiveCellsAt(group, x, y)
+    local n = 0
+    for _, c in ipairs(group.children) do
+        if not c._destroyed and not c._hitTestDisabled
+            and x >= c.Left() and x < c.Left() + c.Width()
+            and y >= c.Top() and y < c.Top() + c.Height() then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+for _, scale in ipairs({ 1, 1.25, 1.5, 2 }) do
+    local env, SM = NewSession({ pixelScale = scale })
+    SM.InitTeamMouse(false)
+    local view = env.__views['WorldCamera']
+    local driver = Mock.FindDriver(env)
+    local group = Mock.FindDragOverlays(env)[1]
+    local label = ' (interface at ' .. tostring(scale * 100) .. '%)'
+
+    local first, second = group.children[1], group.children[2]
+    local size = math.floor(45 * scale)
+    Check('the cell size scales with the interface' .. label,
+        first.Width() == size and first.Height() == size, first.Width())
+    Check('and the next cell starts where the first ends' .. label,
+        second.Left() == first.Left() + first.Width(), second.Left())
+    local l, t, r, b = Extent(group)
+    Check('the cells still cover the whole view' .. label,
+        l == 0 and t == 0 and r >= 1920 and b >= 1080 and r < 1920 + size and b < 1080 + size,
+        l .. ',' .. t .. ' ' .. r .. ',' .. b)
+    Check('and the grid is its view\'s size, not scaled again' .. label,
+        group.Width() == 1920 and group.Height() == 1080, group.Width() .. 'x' .. group.Height())
+
+    -- Clicks across a few cells, including both sides of their edges.
+    local raised, covered, clicks = 0, 0, 0
+    for x = 2, 4 * size, 5 do
+        for _, y in ipairs({ 3, size - 2, size + 3, 2 * size + 5 }) do
+            view:HandleEvent({ Type = 'ButtonPress', MouseX = x, MouseY = y, Modifiers = { Left = true } })
+            clicks = clicks + 1
+            if VisibleOverlays(env) == 1 then raised = raised + 1 end
+            if LiveCellsAt(group, x, y) > 0 then covered = covered + 1 end
+            view:HandleEvent({ Type = 'ButtonRelease', MouseX = x, MouseY = y, Modifiers = {} })
+            driver:OnFrame(0.016)
+        end
+    end
+    Check('every press raises the grid' .. label, raised == clicks, raised .. ' of ' .. clicks)
+    Check('and no cell is left under the pointer for the release' .. label, covered == 0,
+        covered .. ' of ' .. clicks)
+    Check('no errors' .. label, NoErrors(env))
+end
+
+--------------------------------------------------------------------------------
+Section('a teammate\'s cursor with the interface scaled up')
+--------------------------------------------------------------------------------
+-- Regression tests for: above 100% interface scale, a teammate's drag box ran
+-- past their arrow, and structure icons, order markers and dotted lines sat
+-- off the points they mark. Positions projected onto the screen are screen
+-- pixels; sizes from config.lua are interface pixels, which LayoutHelpers
+-- scales. Mixed in one sum, they drift apart by the scale. (The mock
+-- projects world x/z to screen at twice the scale.)
+
+--- Centre of a control on screen, as "x,y" (rounded to whole pixels).
+local function Centre(c)
+    return math.floor(c.Left() + c.Width() / 2 + 0.5) .. ',' .. math.floor(c.Top() + c.Height() / 2 + 0.5)
+end
+
+for _, scale in ipairs({ 1, 1.5, 2 }) do
+    local label = ' (interface at ' .. tostring(scale * 100) .. '%)'
+
+    do
+        -- A selection box from (100,100) to (300,150) in the world, with an
+        -- order cursor (a 15 pixel hotspot) in hand: (200,200) to (600,300).
+        local env, SM = NewSession({ pixelScale = scale })
+        SM.InitTeamMouse(false)
+        local receive = env.__chatFuncs['TeamMouse']
+        local driver = Mock.FindDriver(env)
+        local CD = env.import('/mods/TeamMouse/modules/cursordata.lua')
+        local o = CD.IndexFromKey('attack')
+        local function Send(s, bx, bz)
+            receive('KasperAUS', { v = 1, a = 2, p = { 100, 0, 100 }, o = o, z = 60, w = true,
+                s = s, hx = 0.5, hy = 0.5, bx = bx, bz = bz })
+            env.__clock.t = env.__clock.t + 0.2
+            driver:OnFrame(0.016)
+        end
+        Send(true, 100, 100)
+        Send(true, 100, 100)
+        Send(true, 300, 150)
+        Send(true, 300, 150)
+        local v = Mock.FindCursors(env, 'WorldCamera')[1]
+        Check('a teammate\'s box is drawn' .. label, v.dragBoxShown == true)
+        Check('from the anchor' .. label, v.dragLeft
+            and math.abs(v.dragLeft.Left() + v.dragLeft.Width() / 2 - 200) <= 1
+            and math.abs(v.dragTop.Top() + v.dragTop.Height() / 2 - 200) <= 1,
+            v.dragLeft and (v.dragLeft.Left() .. ',' .. v.dragTop.Top()))
+        Check('to its live corner, not past it' .. label, v.dragRight
+            and math.abs(v.dragRight.Left() + v.dragRight.Width() / 2 - 600) <= 1
+            and math.abs(v.dragBottom.Top() + v.dragBottom.Height() / 2 - 300) <= 1,
+            v.dragRight and (v.dragRight.Left() .. ',' .. v.dragBottom.Top()))
+        local onCorner = { v.mouseIcon.Left() - 600, v.mouseIcon.Top() - 300 }
+        Send(false, 100, 100)
+        Send(false, 100, 100)
+        local onAnchor = { v.mouseIcon.Left() - v.Left(), v.mouseIcon.Top() - v.Top() }
+        Check('the arrow sits on the live corner as it sits on the anchor' .. label,
+            onAnchor[1] ~= 0 and math.abs(onCorner[1] - onAnchor[1]) <= 1
+                and math.abs(onCorner[2] - onAnchor[2]) <= 1,
+            table.concat(onCorner, ',') .. ' vs ' .. table.concat(onAnchor, ','))
+        Check('no errors: box' .. label, NoErrors(env))
+    end
+
+    do
+        -- A build drag of four structures, 40 screen pixels apart, from
+        -- (100,100): room for full-size icons at 100%, not above it.
+        local env, SM = NewSession({ pixelScale = scale })
+        env.__blueprints.ueb0101.Physics = { SkirtSizeX = 20, SkirtSizeZ = 20 }
+        SM.InitTeamMouse(false)
+        local receive = env.__chatFuncs['TeamMouse']
+        local driver = Mock.FindDriver(env)
+        receive('KasperAUS', { v = 1, a = 2, p = { 50, 0, 50 }, o = 0, z = 60, w = true,
+            l = true, b = 'ueb0101', bx = 110, bz = 50 })
+        env.__clock.t = env.__clock.t + 0.3
+        driver:OnFrame(0.016)
+        local v = Mock.FindCursors(env, 'WorldCamera')[1]
+        local row = v.row
+        local c = {}
+        for i = 1, row and row.made or 0 do
+            if Mock.IsVisible(row.icons[i]) then
+                table.insert(c, Centre(row.icons[i]))
+            end
+        end
+        Check('each structure icon is centred on its spot' .. label,
+            table.concat(c, ' ') == '100,100 140,100 180,100 220,100', table.concat(c, ' '))
+        Check('and its frame too' .. label, row and Centre(row.frames[2]) == '140,100',
+            row and Centre(row.frames[2]))
+        Check('neighbouring icons do not overlap' .. label, row
+            and row.icons[1].Left() + row.icons[1].Width() <= row.icons[2].Left(),
+            row and (row.icons[1].Width() .. ' wide, 40 apart'))
+        Check('the dotted line starts on the anchor' .. label,
+            v.line and Centre(v.line.dots[1]) == '100,100', v.line and Centre(v.line.dots[1]))
+        Check('no errors: row' .. label, NoErrors(env))
+    end
+
+    do
+        -- Two structures placed and a patrol order: markers on the ground.
+        local env, SM = NewSession({ pixelScale = scale })
+        SM.InitTeamMouse(false)
+        local receive = env.__chatFuncs['TeamMouse']
+        local driver = Mock.FindDriver(env)
+        receive('KasperAUS', { v = 1, a = 2, p = { 20, 0, 20 }, o = 0, z = 60, w = true,
+            mo = { 0, 100, 0, 100, 100, 100, 0,   0, 150, 0, 150, 250, 150, 0,   0, 200, 0, 200, 200, 200, 1 },
+            mob = { 'ueb0101', 'ueb0101', false } })
+        env.__clock.t = env.__clock.t + 0.2
+        driver:OnFrame(0.016)
+        local v = Mock.FindCursors(env, 'WorldCamera')[1]
+        local mark = v.orderMarks[1]
+        Check('a structure marker\'s icon is centred on the spot' .. label,
+            mark and mark.icon and Centre(mark.icon) == '200,200', mark and mark.icon and Centre(mark.icon))
+        Check('and its frame' .. label, mark and Centre(mark.square) == '200,200',
+            mark and Centre(mark.square))
+        Check('no errors: markers' .. label, NoErrors(env))
+    end
+
+    do
+        -- On their interface, pointing near the left edge of their screen:
+        -- the ghost panel is kept inside the view.
+        local env, SM = NewSession({ pixelScale = scale })
+        SM.InitTeamMouse(false)
+        local receive = env.__chatFuncs['TeamMouse']
+        local driver = Mock.FindDriver(env)
+        local T = env.__clock.t
+        for i = 0, 4 do
+            env.__clock.t = T + i * 0.1
+            receive('KasperAUS', { v = 1, a = 2, p = { 5, 0, 270 }, o = 0, z = 60, w = false,
+                hx = 0.02, hy = 0.5 })
+        end
+        for i = 0, 20 do
+            env.__clock.t = T + 0.2 + i * 0.02
+            driver:OnFrame(0.02)
+        end
+        local v = Mock.FindCursors(env, 'WorldCamera')[1]
+        local hud = v.hud
+        Check('the interface ghost is shown' .. label, hud and v.hudShown == true)
+        Check('and not off the edge of the screen' .. label, hud and hud.Left() >= 0,
+            hud and (hud.Left() .. ' (' .. hud.Width() .. ' wide)'))
+        Check('no errors: ghost' .. label, NoErrors(env))
+    end
+end
+
+--------------------------------------------------------------------------------
 Section('state is drawn from the moment being drawn: after a drag')
 --------------------------------------------------------------------------------
 -- Regression test for: after a drag the cursor teleported back to the start of
