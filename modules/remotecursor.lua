@@ -35,6 +35,17 @@ local Group = import('/lua/maui/group.lua').Group
 
 local GameCommon = import('/lua/ui/game/gamecommon.lua')
 
+--- Interface pixels to screen pixels. Sizes and offsets in config.lua are
+--- interface pixels: LayoutHelpers multiplies them by the interface scale
+--- (ui_scale). Projected positions, and anything placed with Left/Top
+--- SetValue, are screen pixels. A number from config.lua that is laid out by
+--- hand next to a projected position goes through this first.
+---@param n number
+---@return number
+local function Px(n)
+    return n * LayoutHelpers.GetPixelScaleFactor()
+end
+
 
 --- bpId -> icon path. Resolving an icon costs several DiskGetFileInfo calls,
 --- and a teammate cycling through a build menu would otherwise repeat them.
@@ -82,7 +93,7 @@ end
 ---@param size number
 ---@return table
 local function CreateDotLine(parent, color, maxDots, size)
-    local line = { dots = {}, max = maxDots, size = size, shown = 0, alpha = -1 }
+    local line = { dots = {}, max = maxDots, size = size, half = 0, shown = 0, alpha = -1 }
     for i = 1, maxDots do
         local dot = Bitmap(parent)
         dot:SetSolidColor(color)
@@ -95,6 +106,10 @@ local function CreateDotLine(parent, color, maxDots, size)
         dot:Hide()
         line.dots[i] = dot
     end
+    -- Half a dot as drawn (scaled), to centre each one on its point.
+    if line.dots[1] then
+        line.half = line.dots[1].Width() * 0.5
+    end
     return line
 end
 
@@ -105,16 +120,16 @@ end
 ---@param y1 number
 ---@param x2 number
 ---@param y2 number
----@param spacing number
+---@param spacing number   # interface pixels, like the dots' size
 local function SetDotLine(line, x1, y1, x2, y2, spacing)
     local dx, dy = x2 - x1, y2 - y1
     local length = math.sqrt(dx * dx + dy * dy)
 
-    local wanted = math.floor(length / spacing) + 1
+    local wanted = math.floor(length / Px(spacing)) + 1
     if wanted < 2 then wanted = 2 end
     if wanted > line.max then wanted = line.max end
 
-    local half = line.size * 0.5
+    local half = line.half
     for i = 1, wanted do
         local f = (i - 1) / (wanted - 1)
         local dot = line.dots[i]
@@ -147,10 +162,11 @@ end
 ---@param xs table
 ---@param ys table
 ---@param n number
----@param spacing number
+---@param spacing number   # interface pixels, like the dots' size
 ---@param minLength number
 ---@param viewInfo table
 local function SetDotPath(line, xs, ys, n, spacing, minLength, viewInfo)
+    spacing = Px(spacing)
     local total = 0
     for i = 2, n do
         local dx, dy = xs[i] - xs[i - 1], ys[i] - ys[i - 1]
@@ -166,7 +182,7 @@ local function SetDotPath(line, xs, ys, n, spacing, minLength, viewInfo)
         spacing = total / (line.max - 1)
     end
 
-    local half = line.size * 0.5
+    local half = line.half
     local used = 0
     local nextAt = 0     -- distance along the path of the next dot
     local walked = 0
@@ -333,8 +349,11 @@ local function RowIconSize(xs, ys, n, size)
         local d = math.sqrt(dx * dx + dy * dy)
         if not closest or d < closest then closest = d end
     end
-    if closest and closest - 2 < size then
-        size = math.floor(closest - 2)
+    -- The spacing is screen pixels and `size` interface pixels: compared in
+    -- interface pixels, or above 100% the icons overlap their neighbours.
+    local fit = closest and math.floor(closest / Px(1) - 2)
+    if fit and fit < size then
+        size = fit
     end
     local floor = Config.Line.MinStructureIcon
     if size < floor then size = floor end
@@ -404,18 +423,18 @@ local function SetIconRow(row, texture, xs, ys, from, n, size, pad)
     end
 
     -- Only what changed: a row standing still (the camera and the drag both
-    -- at rest) writes nothing.
-    local half = size * 0.5
+    -- at rest) writes nothing. Centred on the sizes as drawn (scaled), since
+    -- the points are screen pixels.
     local px, py, vis = row.px, row.py, row.vis
     for i = 1, n do
         local x, y = xs[from + i - 1], ys[from + i - 1]
         local frame, icon = row.frames[i], row.icons[i]
         if x ~= px[i] or y ~= py[i] then
             px[i], py[i] = x, y
-            frame.Left:SetValue(x - half - pad)
-            frame.Top:SetValue(y - half - pad)
-            icon.Left:SetValue(x - half)
-            icon.Top:SetValue(y - half)
+            frame.Left:SetValue(x - frame.Width() * 0.5)
+            frame.Top:SetValue(y - frame.Height() * 0.5)
+            icon.Left:SetValue(x - icon.Width() * 0.5)
+            icon.Top:SetValue(y - icon.Height() * 0.5)
         end
         if not vis[i] then
             vis[i] = true
@@ -464,6 +483,21 @@ local function ResyncIconRow(row, hidden)
         row.icons[i]:SetHidden(hide)
         row.vis[i] = not hide
     end
+end
+
+--- Put a control at a screen rectangle. Every number is screen pixels, as
+--- projected positions are: LayoutHelpers' SetDimensions and AtLeftTopIn would
+--- multiply them by the interface scale (ui_scale) a second time.
+---@param control Control
+---@param x number
+---@param y number
+---@param w number
+---@param h number
+local function PlaceAt(control, x, y, w, h)
+    control.Left:SetValue(math.floor(x))
+    control.Top:SetValue(math.floor(y))
+    control.Width:SetValue(math.floor(w))
+    control.Height:SetValue(math.floor(h))
 end
 
 --- What to draw for a drag kind, given what is switched on: 'box', 'line',
@@ -1158,25 +1192,24 @@ RemoteCursor = Class(Group) {
             self:CreateDragBox()
         end
 
-        local thickness = Config.Selection.BoxThickness
-        local left = math.min(0, dx)
-        local right = math.max(0, dx)
-        local top = math.min(0, dy)
-        local bottom = math.max(0, dy)
-        local width = right - left
-        local height = bottom - top
+        -- dx,dy are screen pixels, so the box is placed in screen pixels
+        -- (PlaceAt), on this frame's anchor. Only the line's thickness is in
+        -- interface pixels. (Through LayoutHelpers the corners were scaled
+        -- again: above 100% the box ran past the arrow at its live corner.)
+        local thickness = math.max(1, LayoutHelpers.ScaleNumber(Config.Selection.BoxThickness))
+        local half = thickness * 0.5
+        local x0, y0 = self.Left() - half, self.Top() - half
+        local left = x0 + math.min(0, dx)
+        local right = x0 + math.max(0, dx)
+        local top = y0 + math.min(0, dy)
+        local bottom = y0 + math.max(0, dy)
+        local width = math.abs(dx) + thickness
+        local height = math.abs(dy) + thickness
 
-        LayoutHelpers.SetDimensions(self.dragTop, width + thickness, thickness)
-        LayoutHelpers.AtLeftTopIn(self.dragTop, self, left - thickness * 0.5, top - thickness * 0.5)
-
-        LayoutHelpers.SetDimensions(self.dragBottom, width + thickness, thickness)
-        LayoutHelpers.AtLeftTopIn(self.dragBottom, self, left - thickness * 0.5, bottom - thickness * 0.5)
-
-        LayoutHelpers.SetDimensions(self.dragLeft, thickness, height + thickness)
-        LayoutHelpers.AtLeftTopIn(self.dragLeft, self, left - thickness * 0.5, top - thickness * 0.5)
-
-        LayoutHelpers.SetDimensions(self.dragRight, thickness, height + thickness)
-        LayoutHelpers.AtLeftTopIn(self.dragRight, self, right - thickness * 0.5, top - thickness * 0.5)
+        PlaceAt(self.dragTop, left, top, width, thickness)
+        PlaceAt(self.dragBottom, left, bottom, width, thickness)
+        PlaceAt(self.dragLeft, left, top, thickness, height)
+        PlaceAt(self.dragRight, right, top, thickness, height)
 
         if not self.dragBoxShown then
             self.dragTop:Show()
@@ -1473,8 +1506,8 @@ RemoteCursor = Class(Group) {
             self.grabIcon:SetTexture(texture)
             self.grabTexture = texture
         end
-        self.grabIcon.Left:SetValue(self.Left() + dx - size * 0.5)
-        self.grabIcon.Top:SetValue(self.Top() + dy - size * 0.5)
+        self.grabIcon.Left:SetValue(self.Left() + dx - self.grabIcon.Width() * 0.5)
+        self.grabIcon.Top:SetValue(self.Top() + dy - self.grabIcon.Height() * 0.5)
         if not self.grabShown then
             self.grabIcon:Show()
             self.grabShown = true
@@ -1727,8 +1760,8 @@ RemoteCursor = Class(Group) {
             mark.diamondSize = size
             LayoutHelpers.SetDimensions(mark.diamond, size, size)
         end
-        mark.diamond.Left:SetValue(ax - size * 0.5)
-        mark.diamond.Top:SetValue(ay - size * 0.5)
+        mark.diamond.Left:SetValue(ax - mark.diamond.Width() * 0.5)
+        mark.diamond.Top:SetValue(ay - mark.diamond.Height() * 0.5)
         mark.diamond:SetHidden(false)
         mark.diamondShown = true
     end,
@@ -1778,7 +1811,7 @@ RemoteCursor = Class(Group) {
             return
         end
 
-        local margin = Config.Appearance.CullMargin
+        local margin = Px(Config.Appearance.CullMargin)
 
         for i = 1, count do
             local order = record.orders[i]
@@ -1860,7 +1893,8 @@ RemoteCursor = Class(Group) {
                         mark.squareSize = squareSize
                         LayoutHelpers.SetDimensions(mark.square, squareSize, squareSize)
                     end
-                    local half = squareSize * 0.5
+                    -- ax,ay are screen pixels: centre on the sizes as drawn.
+                    local half = mark.square.Width() * 0.5
                     mark.square.Left:SetValue(ax - half)
                     mark.square.Top:SetValue(ay - half)
                     self:ApplyUpgradeDiamond(mark, upgrade, ax, ay, squareSize)
@@ -1882,11 +1916,11 @@ RemoteCursor = Class(Group) {
                             LayoutHelpers.SetDimensions(mark.icon, iconSize, iconSize)
                         end
                         if buildIcon then
-                            mark.icon.Left:SetValue(ax - iconSize * 0.5)
+                            mark.icon.Left:SetValue(ax - mark.icon.Width() * 0.5)
                         else
-                            mark.icon.Left:SetValue(ax + half + 2)
+                            mark.icon.Left:SetValue(ax + half + Px(2))
                         end
-                        mark.icon.Top:SetValue(ay - iconSize * 0.5)
+                        mark.icon.Top:SetValue(ay - mark.icon.Height() * 0.5)
                         -- Above the frame, whichever was made first.
                         mark.icon.Depth:Set(mark.square.Depth() + 1)
                         mark.icon:SetHidden(false)
@@ -1953,7 +1987,7 @@ RemoteCursor = Class(Group) {
                         end
                         local tl = mark.tlabel
                         tl.Left:SetValue(ax - tl.Width() * 0.5)
-                        tl.Top:SetValue(ay - half - Config.Build.TemplateFontSize - 4)
+                        tl.Top:SetValue(ay - half - Px(Config.Build.TemplateFontSize + 4))
                         local flash = alpha * TemplateFlash(age)
                         tl:SetAlpha(flash)
                         tl:SetHidden(false)
@@ -2090,8 +2124,8 @@ RemoteCursor = Class(Group) {
             -- way out; let it fade where it was rather than ride the anchor
             -- across the screen. (Bound again on the next visit.)
             if hud and self.hudBound then
-                hud.Left:SetValue(self.Left() - hud.panelWidth * 0.5)
-                hud.Top:SetValue(self.Top() - hud.panelHeight * 0.5)
+                hud.Left:SetValue(self.Left() - hud.Width() * 0.5)
+                hud.Top:SetValue(self.Top() - hud.Height() * 0.5)
                 self.hudBound = false
             end
 
@@ -2285,8 +2319,10 @@ RemoteCursor = Class(Group) {
         end
 
         if onHudPanel then
-            local halfW = Config.Hud.Width * 0.5 + Config.Hud.EdgePadding
-            local halfH = Config.Hud.Width * Config.Hud.AspectRatio * 0.5 + Config.Hud.EdgePadding
+            -- In screen pixels, like absX/absY and the view: the panel is
+            -- drawn scaled, so above 100% it would hang off the edge.
+            local halfW = Px(Config.Hud.Width * 0.5 + Config.Hud.EdgePadding)
+            local halfH = Px(Config.Hud.Width * Config.Hud.AspectRatio * 0.5 + Config.Hud.EdgePadding)
 
             -- If the view is narrower or shorter than the panel the two clamps
             -- would fight and push it off the edge, so just centre it.
@@ -2306,7 +2342,7 @@ RemoteCursor = Class(Group) {
         else
             -- Cull to this view's bounds. Without this, cursors from the left
             -- view bleed across the divider into the right view in splitscreen.
-            local m = Config.Appearance.CullMargin
+            local m = Px(Config.Appearance.CullMargin)
             if absX < viewInfo.left - m or absX > viewInfo.right + m
                 or absY < viewInfo.top - m or absY > viewInfo.bottom + m then
                 -- During a drag the anchor is where it began, which can be off
@@ -2409,10 +2445,13 @@ RemoteCursor = Class(Group) {
 
                 -- The arrow rides the live end rather than the anchor (this
                 -- cursor's own position). Last, after ApplyScale above, so
-                -- nothing else in this function can move it back.
+                -- nothing else in this function can move it back. The hotspot
+                -- is in the icon's interface pixels, scaled as ApplyScale's
+                -- AtLeftTopIn scales it, or the tip leaves the box's corner.
                 self.followingDragBox = true
-                local hx = math.floor(self.hotspotX * self.appliedScale + 0.5)
-                local hy = math.floor(self.hotspotY * self.appliedScale + 0.5)
+                local ps = LayoutHelpers.GetPixelScaleFactor()
+                local hx = math.floor(self.hotspotX * self.appliedScale + 0.5) * ps
+                local hy = math.floor(self.hotspotY * self.appliedScale + 0.5) * ps
                 self.mouseIcon.Left:SetValue(self.Left() + dx - hx)
                 self.mouseIcon.Top:SetValue(self.Top() + dy - hy)
             else
@@ -2518,8 +2557,8 @@ RemoteCursor = Class(Group) {
         end
 
         -- Every frame: the arrow moves, on its own when following a drag.
-        label.Left:SetValue(self.mouseIcon.Left() + 4)
-        label.Top:SetValue(self.mouseIcon.Top() - cfg.OffsetY)
+        label.Left:SetValue(self.mouseIcon.Left() + Px(4))
+        label.Top:SetValue(self.mouseIcon.Top() - Px(cfg.OffsetY))
 
         local fade = 1
         if age > cfg.FadeHold then
@@ -2946,7 +2985,7 @@ RemoteCursor = Class(Group) {
         end
         local label = self.templateLabel
         label.Left:SetValue(self.buildFrame.Left())
-        label.Top:SetValue(self.buildFrame.Top() - Config.Build.TemplateFontSize - 3)
+        label.Top:SetValue(self.buildFrame.Top() - Px(Config.Build.TemplateFontSize + 3))
         label:SetAlpha(self.curAlpha or 1)
         label:SetHidden(false)
         ShowStroke(self.templateStroke, self.curAlpha or 1)
