@@ -444,6 +444,14 @@ function M.CreateEnvironment(opts)
 
     local env = {}
 
+    local pixelScale = opts.pixelScale or 1
+    local function Scaled(n)
+        if pixelScale == 1 or type(n) ~= 'number' then
+            return n
+        end
+        return math.floor(n * pixelScale)
+    end
+
     local clock = { t = 1000.0 }
     env.__clock = clock
 
@@ -909,15 +917,21 @@ function M.CreateEnvironment(opts)
                 return arrow
             end,
         },
+        -- opts.pixelScale is the interface scale (the game's ui_scale option):
+        -- every number given here is multiplied by it and floored, as FAF's
+        -- own helpers do; positions read back (Left, Top, mouse events) stay
+        -- in screen pixels. At the default of 1 nothing is changed or floored,
+        -- as before.
         ['/lua/maui/layouthelpers.lua'] = {
-            GetPixelScaleFactor = function() return 1 end,
-            SetDimensions = function(c, w, h) c.Width:Set(w); c.Height:Set(h) end,
-            SetWidth = function(c, w) c.Width:Set(w) end,
-            SetHeight = function(c, h) c.Height:Set(h) end,
+            GetPixelScaleFactor = function() return pixelScale end,
+            ScaleNumber = Scaled,
+            SetDimensions = function(c, w, h) c.Width:Set(Scaled(w)); c.Height:Set(Scaled(h)) end,
+            SetWidth = function(c, w) c.Width:Set(Scaled(w)) end,
+            SetHeight = function(c, h) c.Height:Set(Scaled(h)) end,
             AtLeftTopIn = function(c, p, l, t)
                 c._layout = { l or 0, t or 0 }
-                c.Left:Set(p.Left() + (l or 0))
-                c.Top:Set(p.Top() + (t or 0))
+                c.Left:Set(p.Left() + Scaled(l or 0))
+                c.Top:Set(p.Top() + Scaled(t or 0))
             end,
             AtCenterIn = function(c) c._layout = 'center' end,
             CenteredBelow = function(c) c._layout = 'below' end,

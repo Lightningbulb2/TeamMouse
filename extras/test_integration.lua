@@ -2991,6 +2991,70 @@ do
 end
 
 --------------------------------------------------------------------------------
+Section('drag overlay with the interface scaled up')
+--------------------------------------------------------------------------------
+-- Regression test for: with the interface scaled above 100% (ui_scale, as on
+-- high-resolution screens) clicking a unit or a building mostly did nothing.
+-- The cells were sized through LayoutHelpers.SetDimensions, which scales, but
+-- placed every unscaled 45 pixels, so each overlapped its neighbours and
+-- still covered the hole opened under a press: the release landed on a cell,
+-- not on the map. The mock has no hit-testing, so this checks the geometry:
+-- while a press is held, no hit-testable cell lies under the pointer, and the
+-- cells tile the view without overlapping.
+
+--- Hit-testable cells of a grid whose rectangle holds (x, y).
+local function LiveCellsAt(group, x, y)
+    local n = 0
+    for _, c in ipairs(group.children) do
+        if not c._destroyed and not c._hitTestDisabled
+            and x >= c.Left() and x < c.Left() + c.Width()
+            and y >= c.Top() and y < c.Top() + c.Height() then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+for _, scale in ipairs({ 1, 1.25, 1.5, 2 }) do
+    local env, SM = NewSession({ pixelScale = scale })
+    SM.InitTeamMouse(false)
+    local view = env.__views['WorldCamera']
+    local driver = Mock.FindDriver(env)
+    local group = Mock.FindDragOverlays(env)[1]
+    local label = ' (interface at ' .. tostring(scale * 100) .. '%)'
+
+    local first, second = group.children[1], group.children[2]
+    local size = math.floor(45 * scale)
+    Check('the cell size scales with the interface' .. label,
+        first.Width() == size and first.Height() == size, first.Width())
+    Check('and the next cell starts where the first ends' .. label,
+        second.Left() == first.Left() + first.Width(), second.Left())
+    local l, t, r, b = Extent(group)
+    Check('the cells still cover the whole view' .. label,
+        l == 0 and t == 0 and r >= 1920 and b >= 1080 and r < 1920 + size and b < 1080 + size,
+        l .. ',' .. t .. ' ' .. r .. ',' .. b)
+    Check('and the grid is its view\'s size, not scaled again' .. label,
+        group.Width() == 1920 and group.Height() == 1080, group.Width() .. 'x' .. group.Height())
+
+    -- Clicks across a few cells, including both sides of their edges.
+    local raised, covered, clicks = 0, 0, 0
+    for x = 2, 4 * size, 5 do
+        for _, y in ipairs({ 3, size - 2, size + 3, 2 * size + 5 }) do
+            view:HandleEvent({ Type = 'ButtonPress', MouseX = x, MouseY = y, Modifiers = { Left = true } })
+            clicks = clicks + 1
+            if VisibleOverlays(env) == 1 then raised = raised + 1 end
+            if LiveCellsAt(group, x, y) > 0 then covered = covered + 1 end
+            view:HandleEvent({ Type = 'ButtonRelease', MouseX = x, MouseY = y, Modifiers = {} })
+            driver:OnFrame(0.016)
+        end
+    end
+    Check('every press raises the grid' .. label, raised == clicks, raised .. ' of ' .. clicks)
+    Check('and no cell is left under the pointer for the release' .. label, covered == 0,
+        covered .. ' of ' .. clicks)
+    Check('no errors' .. label, NoErrors(env))
+end
+
+--------------------------------------------------------------------------------
 Section('state is drawn from the moment being drawn: after a drag')
 --------------------------------------------------------------------------------
 -- Regression test for: after a drag the cursor teleported back to the start of
